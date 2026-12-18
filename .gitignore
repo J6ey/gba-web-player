@@ -1,0 +1,9 @@
+# ROMs and saves are never committed
+*.gba
+*.gbc
+*.gb
+*.sav
+*.ss[0-9]
+*.zip
+*.7z
+node_modules/

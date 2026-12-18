@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>GBA Web Player</title>
+  <!-- Enables cross-origin isolation (needed for the threaded emulator) on hosts like GitHub Pages -->
+  <script src="coi-serviceworker.min.js"></script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <h1>GBA Web Player</h1>
+    <div id="toolbar">
+      <label class="btn" for="rom-input">Load ROM</label>
+      <input id="rom-input" type="file" accept=".gba,.gbc,.gb,.zip,.7z" hidden />
+      <select id="library" title="Previously loaded games"><option value="">Library…</option></select>
+      <button id="btn-pause" class="btn" disabled>Pause</button>
+      <button id="btn-save" class="btn" disabled title="Save state (F1)">Save State</button>
+      <button id="btn-load" class="btn" disabled title="Load state (F4)">Load State</button>
+      <button id="btn-ff" class="btn" disabled title="Fast forward (hold Space)">FF ×1</button>
+      <button id="btn-full" class="btn" title="Fullscreen">⛶</button>
+      <label class="vol">🔊 <input id="volume" type="range" min="0" max="100" value="80" /></label>
+    </div>
+  </header>
+
+  <main>
+    <div id="screen-wrap">
+      <canvas id="screen" width="240" height="160"></canvas>
+      <div id="overlay">
+        <p id="status">Starting emulator…</p>
+        <p class="hint">Pick a <code>.gba</code> file from your device. It stays in your browser and is never uploaded.</p>
+      </div>
+    </div>
+
+    <div id="touch" aria-hidden="true">
+      <div class="shoulders">
+        <button data-btn="L">L</button>
+        <button data-btn="R">R</button>
+      </div>
+      <div class="pad">
+        <div class="dpad">
+          <button data-btn="Up" class="up">▲</button>
+          <button data-btn="Left" class="left">◀</button>
+          <button data-btn="Right" class="right">▶</button>
+          <button data-btn="Down" class="down">▼</button>
+        </div>
+        <div class="ab">
+          <button data-btn="B" class="b">B</button>
+          <button data-btn="A" class="a">A</button>
+        </div>
+      </div>
+      <div class="startsel">
+        <button data-btn="Select">Select</button>
+        <button data-btn="Start">Start</button>
+      </div>
+    </div>
+
+    <details id="help">
+      <summary>Controls</summary>
+      <table>
+        <tr><th>GBA</th><th>Keyboard</th></tr>
+        <tr><td>D-Pad</td><td>Arrow keys</td></tr>
+        <tr><td>A / B</td><td>X / Z</td></tr>
+        <tr><td>L / R</td><td>A / S</td></tr>
+        <tr><td>Start / Select</td><td>Enter / Backspace</td></tr>
+        <tr><td>Save / Load state</td><td>F1 / F4</td></tr>
+        <tr><td>Fast forward</td><td>Hold Space</td></tr>
+      </table>
+      <p>In-game saves are kept automatically in your browser (IndexedDB).</p>
+    </details>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
