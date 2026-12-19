@@ -1,68 +1,315 @@
 import mGBA from './vendor/mgba/mgba.wrapper.js';
 
+// Game files (in-game saves and save states) live next to the ROM, in the folder the user opened.
+// Nothing is written to browser storage: the emulator's file system is kept in memory only.
+// The one thing remembered between visits is the folder *handle* (a permission pointer, no data),
+// so "Reopen folder" can ask for access again with one click.
+
 const $ = (id) => document.getElementById(id);
 const canvas = $('screen');
 const overlay = $('overlay');
 const status = $('status');
+const hint = $('hint');
 const romInput = $('rom-input');
-const library = $('library');
+const saveInput = $('save-input');
+const romSelect = $('rom-select');
+const btnFolder = $('btn-folder');
+const btnReopen = $('btn-reopen');
+const btnRom = $('btn-rom');
+const btnReload = $('btn-reload');
 const btnPause = $('btn-pause');
 const btnSave = $('btn-save');
 const btnLoad = $('btn-load');
 const btnFF = $('btn-ff');
+const btnExport = $('btn-export');
+const btnImport = $('btn-import');
 const volume = $('volume');
+const where = $('where');
+
+const ROM_EXT = /\.(gba|gbc|gb)$/i;
+const canUseFolders = 'showDirectoryPicker' in window;
 
 let emu = null;
+let paths = null;
 let running = false;
 let paused = false;
 let ff = 1;
 
-function setStatus(text, show = true) {
+let dir = null;         // FileSystemDirectoryHandle of the opened folder (folder mode)
+let romFile = null;     // File the current game was loaded from (single-file mode, used by Reload)
+let romName = null;     // file name of the current ROM
+const base = (name) => name.replace(/\.[^.]+$/, '');
+const memSaves = new Map(); // single-file mode: saves kept in memory per ROM name
+let lastSave = null;        // save bytes as last written out (to detect new in-game saves)
+
+// ---------- UI helpers
+function setStatus(text, show = true, sub = '') {
   status.textContent = text;
+  hint.textContent = sub;
   overlay.classList.toggle('hidden', !show);
 }
-
-function setControls(enabled) {
-  for (const b of [btnPause, btnSave, btnLoad, btnFF]) b.disabled = !enabled;
+let toastTimer;
+function flash(msg) {
+  setStatus(msg, true);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => running && setStatus('', false), 1100);
+}
+function setControls() {
+  for (const b of [btnPause, btnSave, btnLoad, btnFF, btnReload, btnExport, btnImport]) b.disabled = !running;
+}
+function showWhere() {
+  where.textContent = dir
+    ? `Folder “${dir.name}”: saves are written next to ${romName}`
+    : romName
+      ? 'Saves are kept in memory only. Use Export Save before closing the page.'
+      : '';
 }
 
-function refreshLibrary() {
-  const roms = emu.listRoms().filter((f) => f !== '.' && f !== '..');
-  library.innerHTML = '<option value="">Library…</option>';
-  for (const name of roms) {
-    const opt = document.createElement('option');
-    opt.value = name;
-    opt.textContent = name;
-    library.appendChild(opt);
+// ---------- in-memory emulator file system (no IndexedDB mount)
+function memMkdirs() {
+  for (const p of ['/data', '/data/games', '/data/saves', '/data/states', '/data/cheats',
+                   '/data/screenshots', '/data/patches', '/autosave']) {
+    try { emu.FS.mkdir(p); } catch { /* exists */ }
   }
 }
+function memClear(dirPath) {
+  for (const f of emu.FS.readdir(dirPath)) if (f !== '.' && f !== '..') emu.FS.unlink(`${dirPath}/${f}`);
+}
+const memRead = (path) => (emu.FS.analyzePath(path).exists ? emu.FS.readFile(path) : null);
 
-let syncTimer = null;
-function scheduleSync() {
-  clearTimeout(syncTimer);
-  syncTimer = setTimeout(() => emu.FSSync().catch(console.error), 500);
+// ---------- folder access
+async function ensurePermission(handle) {
+  const opts = { mode: 'readwrite' };
+  if ((await handle.queryPermission(opts)) === 'granted') return true;
+  return (await handle.requestPermission(opts)) === 'granted';
+}
+async function readFolderFile(name) {
+  try { return new Uint8Array(await (await (await dir.getFileHandle(name)).getFile()).arrayBuffer()); }
+  catch { return null; }
+}
+async function writeFolderFile(name, bytes) {
+  const fh = await dir.getFileHandle(name, { create: true });
+  const w = await fh.createWritable();
+  await w.write(bytes);
+  await w.close();
+}
+async function listFolder() {
+  const roms = [], files = [];
+  for await (const [name, h] of dir.entries()) {
+    if (h.kind !== 'file') continue;
+    files.push(name);
+    if (ROM_EXT.test(name)) roms.push(name);
+  }
+  return { roms: roms.sort((a, b) => a.localeCompare(b)), files };
 }
 
-function startGame(name) {
-  if (running) emu.quitGame();
-  const path = `${emu.filePaths().gamePath}/${name}`;
-  const ok = emu.loadGame(path);
-  if (!ok) {
-    setStatus(`Could not load ${name}`);
-    running = false;
-    setControls(false);
+// Remember the folder handle (not its contents) so it can be reopened next visit.
+function handleStore(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('gba-player-folder', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('h');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction('h', mode);
+      const r = fn(tx.objectStore('h'));
+      tx.oncomplete = () => { db.close(); resolve(r && r.result); };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+  });
+}
+const rememberFolder = (h) => handleStore('readwrite', (s) => s.put(h, 'dir')).catch(() => {});
+const recallFolder = () => handleStore('readonly', (s) => s.get('dir')).catch(() => null);
+
+// The previous version of the player kept saves in IndexedDB ("/data"). When a ROM has no save
+// file in its folder yet, the old save is copied into the folder once so no progress is lost.
+function legacyFile(path) {
+  return new Promise((resolve) => {
+    let req;
+    try { req = indexedDB.open('/data'); } catch { return resolve(null); }
+    req.onerror = () => resolve(null);
+    req.onupgradeneeded = () => req.transaction.abort(); // no old database: don't create one
+    req.onsuccess = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('FILE_DATA')) { db.close(); return resolve(null); }
+      const get = db.transaction('FILE_DATA').objectStore('FILE_DATA').get(path);
+      get.onsuccess = () => { db.close(); resolve(get.result?.contents ? new Uint8Array(get.result.contents) : null); };
+      get.onerror = () => { db.close(); resolve(null); };
+    };
+  });
+}
+
+async function openFolder(handle) {
+  if (!(await ensurePermission(handle))) { setStatus('Folder access was not granted'); return; }
+  await flushSave();
+  dir = handle;
+  romFile = null;
+  await rememberFolder(handle);
+  btnReopen.hidden = true;
+  const { roms } = await listFolder();
+  romSelect.innerHTML = '';
+  if (!roms.length) {
+    romSelect.hidden = true;
+    setStatus(`No ROMs in “${dir.name}”`, true, 'Pick the folder that contains your .gba file.');
     return;
   }
+  for (const name of roms) romSelect.add(new Option(name, name));
+  romSelect.hidden = false;
+  const last = localStorage.getItem('lastRom');
+  const pick = roms.includes(last) ? last : roms[0];
+  romSelect.value = pick;
+  await startFromFolder(pick);
+}
+
+// ---------- starting / reloading games
+function bootRom(name, romBytes, saveBytes, stateFiles) {
+  if (running) { emu.quitGame(); running = false; }
+  memClear(paths.gamePath);
+  memClear(paths.savePath);
+  memClear(paths.saveStatePath);
+  emu.FS.writeFile(`${paths.gamePath}/${name}`, romBytes);
+  if (saveBytes) emu.FS.writeFile(`${paths.savePath}/${base(name)}.sav`, saveBytes);
+  for (const [fname, bytes] of stateFiles) emu.FS.writeFile(`${paths.saveStatePath}/${fname}`, bytes);
+
+  if (!emu.loadGame(`${paths.gamePath}/${name}`)) {
+    romName = null;
+    setControls();
+    setStatus(`Could not load ${name}`);
+    return false;
+  }
+  romName = name;
+  lastSave = memRead(`${paths.savePath}/${base(name)}.sav`)?.slice() ?? null;
   running = true;
   paused = false;
   btnPause.textContent = 'Pause';
-  setControls(true);
+  setControls();
   setStatus('', false);
   emu.setVolume(Number(volume.value) / 100);
+  if (ff !== 1) emu.setFastForwardMultiplier(ff);
   localStorage.setItem('lastRom', name);
+  showWhere();
   canvas.focus();
+  return true;
 }
 
+async function startFromFolder(name) {
+  await flushSave();
+  setStatus(`Loading ${name}…`);
+  const rom = await readFolderFile(name);
+  if (!rom) { setStatus(`Could not read ${name}`); return false; }
+  const b = base(name);
+  const { files } = await listFolder();
+  let save = await readFolderFile(`${b}.sav`);
+  let moved = false;
+  if (!save) {
+    save = await legacyFile(`/data/saves/${b}.sav`);
+    if (save) { await writeFolderFile(`${b}.sav`, save); moved = true; }
+  }
+  const states = [];
+  for (const f of files) if (f.startsWith(`${b}.ss`)) states.push([f, await readFolderFile(f)]);
+  if (!states.length) {
+    const old = await legacyFile(`/data/states/${b}.ss0`);
+    if (old) { await writeFolderFile(`${b}.ss0`, old); states.push([`${b}.ss0`, old]); }
+  }
+  const ok = bootRom(name, rom, save, states);
+  if (ok && moved) flash(`Moved your old browser save into “${dir.name}”`);
+  return ok;
+}
+
+async function startFromFile(file) {
+  await flushSave();
+  dir = null;
+  romFile = file;
+  romSelect.hidden = true;
+  setStatus(`Loading ${file.name}…`);
+  const rom = new Uint8Array(await file.arrayBuffer());
+  const save = memSaves.get(file.name) ?? (await legacyFile(`/data/saves/${base(file.name)}.sav`));
+  return bootRom(file.name, rom, save, []);
+}
+
+// Reload re-reads the ROM file from disk (so a re-patched ROM is picked up) and restarts it
+// with the current save file.
+async function reloadRom() {
+  if (!romName) return;
+  const ok = dir ? await startFromFolder(romName) : romFile ? await startFromFile(romFile) : false;
+  if (ok) flash('ROM reloaded');
+}
+
+// ---------- persisting game files
+let saveTimer = null;
+function onSaveData() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => persistSave().catch((e) => { console.error(e); flash('Could not write the save file'); }), 400);
+}
+const sameBytes = (a, b) => a && b && a.length === b.length && a.every((v, i) => v === b[i]);
+async function persistSave() {
+  if (!romName) return;
+  const bytes = memRead(`${paths.savePath}/${base(romName)}.sav`);
+  if (!bytes || sameBytes(bytes, lastSave)) return;
+  lastSave = bytes.slice();
+  if (dir) {
+    await writeFolderFile(`${base(romName)}.sav`, bytes);
+    if (running) flash(`Saved ${base(romName)}.sav to “${dir.name}”`);
+  } else {
+    memSaves.set(romName, bytes);
+  }
+}
+async function flushSave() {
+  if (!running) return;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  await persistSave().catch(console.error);
+}
+// The core does not always report save writes, so also check for a changed save file every second.
+let writing = false;
+setInterval(async () => {
+  if (!running || writing) return;
+  writing = true;
+  try { await persistSave(); } catch (e) { console.error(e); flash('Could not write the save file'); }
+  finally { writing = false; }
+}, 1000);
+async function persistStates() {
+  if (!dir) return;
+  const b = base(romName);
+  for (const f of emu.FS.readdir(paths.saveStatePath)) {
+    if (f.startsWith(`${b}.ss`)) await writeFolderFile(f, emu.FS.readFile(`${paths.saveStatePath}/${f}`));
+  }
+}
+
+function saveState() {
+  if (!running) return;
+  if (!emu.saveState(0)) return flash('Save state failed');
+  persistStates()
+    .then(() => flash(dir ? `State saved to “${dir.name}”` : 'State saved (memory only)'))
+    .catch((e) => { console.error(e); flash('Could not write the state file'); });
+}
+function loadState() {
+  if (!running) return;
+  flash(emu.loadState(0) ? 'State loaded' : 'No saved state');
+}
+
+function exportSave() {
+  const bytes = memRead(`${paths.savePath}/${base(romName)}.sav`);
+  if (!bytes) return flash('No save yet');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([bytes]));
+  a.download = `${base(romName)}.sav`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+async function importSave(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  // The imported file wins: stop the current in-memory save from being written back over it.
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  lastSave = memRead(`${paths.savePath}/${base(romName)}.sav`)?.slice() ?? null;
+  if (dir) await writeFolderFile(`${base(romName)}.sav`, bytes);
+  else memSaves.set(romName, bytes);
+  const ok = dir ? await startFromFolder(romName) : await startFromFile(romFile);
+  if (ok) flash('Save imported');
+}
+
+// ---------- start-up
 async function init() {
   if (!crossOriginIsolated) {
     setStatus('Enabling cross-origin isolation… (reload if this persists)');
@@ -70,54 +317,58 @@ async function init() {
   }
   try {
     emu = await mGBA({ canvas });
-    await emu.FSInit();
+    paths = emu.filePaths();
+    memMkdirs();
   } catch (err) {
     console.error(err);
     setStatus('Failed to start emulator: ' + err.message);
     return;
   }
 
-  // Keyboard bindings (SDL key names -> GBA buttons)
   const binds = { X: 'A', Z: 'B', A: 'L', S: 'R', Return: 'Start', Backspace: 'Select', Up: 'Up', Down: 'Down', Left: 'Left', Right: 'Right' };
   for (const [key, btn] of Object.entries(binds)) emu.bindKey(key, btn);
-
   emu.addCoreCallbacks({
-    saveDataUpdatedCallback: scheduleSync,
+    saveDataUpdatedCallback: onSaveData,
     coreCrashedCallback: () => setStatus('The emulator core crashed. Reload the page.'),
   });
 
-  refreshLibrary();
-  const last = localStorage.getItem('lastRom');
-  if (last && emu.listRoms().includes(last)) {
-    library.value = last;
-    setStatus(`Press any key or click to resume ${last}`);
-    const resume = () => {
-      window.removeEventListener('keydown', resume);
-      overlay.removeEventListener('click', resume);
-      startGame(last);
-    };
-    window.addEventListener('keydown', resume);
-    overlay.addEventListener('click', resume);
+  btnFolder.hidden = !canUseFolders;
+  btnExport.hidden = btnImport.hidden = canUseFolders;
+  setControls();
+  if (canUseFolders) {
+    const remembered = await recallFolder();
+    if (remembered) {
+      btnReopen.hidden = false;
+      btnReopen.textContent = `Reopen “${remembered.name}”`;
+      btnReopen.onclick = () => openFolder(remembered).catch((e) => setStatus('Could not open folder: ' + e.message));
+    }
+    setStatus('Open the folder that contains your ROM', true,
+      'In-game saves and save states are written to that same folder, next to the ROM. Nothing is uploaded or kept in the browser.');
   } else {
-    setStatus('Load a ROM to start');
+    setStatus('Load a ROM to start', true,
+      'This browser can’t write to folders, so use Export Save to keep your progress. Chrome or Edge on a computer saves next to the ROM automatically.');
   }
 }
 
+// ---------- events
+btnFolder.addEventListener('click', async () => {
+  try { await openFolder(await window.showDirectoryPicker({ id: 'gba-roms', mode: 'readwrite' })); }
+  catch (e) { if (e.name !== 'AbortError') { console.error(e); setStatus('Could not open folder: ' + e.message); } }
+});
+btnRom.addEventListener('click', () => romInput.click());
 romInput.addEventListener('change', () => {
   const file = romInput.files[0];
-  if (!file || !emu) return;
-  setStatus(`Loading ${file.name}…`);
-  emu.uploadRom(file, async () => {
-    await emu.FSSync().catch(console.error);
-    refreshLibrary();
-    library.value = file.name;
-    startGame(file.name);
-  });
   romInput.value = '';
+  if (file && emu) startFromFile(file).catch(console.error);
 });
-
-library.addEventListener('change', () => {
-  if (library.value) startGame(library.value);
+romSelect.addEventListener('change', () => dir && startFromFolder(romSelect.value).catch(console.error));
+btnReload.addEventListener('click', () => reloadRom().catch(console.error));
+btnExport.addEventListener('click', exportSave);
+btnImport.addEventListener('click', () => saveInput.click());
+saveInput.addEventListener('change', () => {
+  const file = saveInput.files[0];
+  saveInput.value = '';
+  if (file && romName) importSave(file).catch(console.error);
 });
 
 btnPause.addEventListener('click', () => {
@@ -125,15 +376,6 @@ btnPause.addEventListener('click', () => {
   if (paused) emu.pauseGame(); else emu.resumeGame();
   btnPause.textContent = paused ? 'Resume' : 'Pause';
 });
-
-function saveState() {
-  if (!running) return;
-  emu.saveState(0) ? (flash('State saved'), scheduleSync()) : flash('Save failed');
-}
-function loadState() {
-  if (!running) return;
-  flash(emu.loadState(0) ? 'State loaded' : 'No saved state');
-}
 btnSave.addEventListener('click', saveState);
 btnLoad.addEventListener('click', loadState);
 
@@ -143,34 +385,28 @@ function setFF(mult) {
   btnFF.textContent = `FF ×${ff}`;
 }
 btnFF.addEventListener('click', () => setFF(ff >= 4 ? 1 : ff * 2));
-
 volume.addEventListener('input', () => emu && emu.setVolume(Number(volume.value) / 100));
-
 $('btn-full').addEventListener('click', () => {
   const el = $('screen-wrap');
   document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen?.();
 });
 
-let toastTimer;
-function flash(msg) {
-  setStatus(msg, true);
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => running && setStatus('', false), 900);
-}
-
 window.addEventListener('keydown', (e) => {
   if (!running) return;
   if (e.key === 'F1') { e.preventDefault(); saveState(); }
   if (e.key === 'F4') { e.preventDefault(); loadState(); }
+  if (e.key === 'F2') { e.preventDefault(); reloadRom().catch(console.error); }
   if (e.code === 'Space' && !e.repeat) { e.preventDefault(); emu.setFastForwardMultiplier(4); }
 });
 window.addEventListener('keyup', (e) => {
   if (running && e.code === 'Space') emu.setFastForwardMultiplier(ff);
 });
-
-// Persist saves when the tab is hidden/closed
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden' && emu) emu.FSSync().catch(() => {});
+  if (document.visibilityState === 'hidden') flushSave();
+});
+window.addEventListener('beforeunload', (e) => {
+  // Single-file mode keeps saves in memory: warn before they are lost.
+  if (!dir && romName && memSaves.has(romName)) { e.preventDefault(); e.returnValue = ''; }
 });
 
 // Touch controls
@@ -183,5 +419,8 @@ for (const b of document.querySelectorAll('#touch button')) {
   b.addEventListener('pointercancel', up);
   b.addEventListener('pointerleave', up);
 }
+
+// Handy for debugging from the console: gbaPlayer.emu.FS etc.
+window.gbaPlayer = { get emu() { return emu; } };
 
 init();

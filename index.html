@@ -12,13 +12,19 @@
   <header>
     <h1>GBA Web Player</h1>
     <div id="toolbar">
-      <label class="btn" for="rom-input">Load ROM</label>
-      <input id="rom-input" type="file" accept=".gba,.gbc,.gb,.zip,.7z" hidden />
-      <select id="library" title="Previously loaded games"><option value="">Library…</option></select>
+      <button id="btn-folder" class="btn" hidden title="Choose the folder that holds your ROM; saves are written there">Open Folder</button>
+      <button id="btn-reopen" class="btn" hidden></button>
+      <select id="rom-select" hidden title="ROMs in the opened folder"></select>
+      <button id="btn-rom" class="btn" title="Load a single ROM file">Load ROM</button>
+      <input id="rom-input" type="file" accept=".gba,.gbc,.gb" hidden />
+      <button id="btn-reload" class="btn" disabled title="Reload the ROM from disk and restart (F2)">Reload ROM</button>
       <button id="btn-pause" class="btn" disabled>Pause</button>
       <button id="btn-save" class="btn" disabled title="Save state (F1)">Save State</button>
       <button id="btn-load" class="btn" disabled title="Load state (F4)">Load State</button>
       <button id="btn-ff" class="btn" disabled title="Fast forward (hold Space)">FF ×1</button>
+      <button id="btn-export" class="btn" disabled hidden title="Download the in-game save (.sav)">Export Save</button>
+      <button id="btn-import" class="btn" disabled hidden title="Load a .sav file for this ROM">Import Save</button>
+      <input id="save-input" type="file" accept=".sav" hidden />
       <button id="btn-full" class="btn" title="Fullscreen">⛶</button>
       <label class="vol">🔊 <input id="volume" type="range" min="0" max="100" value="80" /></label>
     </div>
@@ -29,7 +35,7 @@
       <canvas id="screen" width="240" height="160"></canvas>
       <div id="overlay">
         <p id="status">Starting emulator…</p>
-        <p class="hint">Pick a <code>.gba</code> file from your device. It stays in your browser and is never uploaded.</p>
+        <p id="hint" class="hint"></p>
       </div>
     </div>
 
@@ -56,6 +62,8 @@
       </div>
     </div>
 
+    <p id="where"></p>
+
     <details id="help">
       <summary>Controls</summary>
       <table>
@@ -65,9 +73,14 @@
         <tr><td>L / R</td><td>A / S</td></tr>
         <tr><td>Start / Select</td><td>Enter / Backspace</td></tr>
         <tr><td>Save / Load state</td><td>F1 / F4</td></tr>
+        <tr><td>Reload ROM</td><td>F2</td></tr>
         <tr><td>Fast forward</td><td>Hold Space</td></tr>
       </table>
-      <p>In-game saves are kept automatically in your browser (IndexedDB).</p>
+      <p><b>Open Folder</b> (Chrome or Edge on a computer): pick the folder that holds your ROM. In-game saves are
+        written there as <code>&lt;rom name&gt;.sav</code> and save states as <code>&lt;rom name&gt;.ss0</code>, right next to the ROM.
+        Nothing is stored in the browser. <b>Reload ROM</b> reads the ROM file again from disk and restarts it with the current save.</p>
+      <p>Other browsers can't write to folders: use <b>Load ROM</b>, then <b>Export Save</b> to download your save and
+        <b>Import Save</b> to bring it back.</p>
     </details>
   </main>
 
