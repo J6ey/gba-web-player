@@ -25,6 +25,7 @@
       <button id="btn-export" class="btn" disabled hidden title="Download the in-game save (.sav)">Export Save</button>
       <button id="btn-import" class="btn" disabled hidden title="Load a .sav file for this ROM">Import Save</button>
       <input id="save-input" type="file" accept=".sav" hidden />
+      <button id="btn-keys" class="btn" title="Change key bindings">Keys</button>
       <button id="btn-full" class="btn" title="Fullscreen">⛶</button>
       <label class="vol">🔊 <input id="volume" type="range" min="0" max="100" value="80" /></label>
     </div>
@@ -32,7 +33,7 @@
 
   <main>
     <div id="screen-wrap">
-      <canvas id="screen" width="240" height="160"></canvas>
+      <canvas id="screen" width="240" height="160" tabindex="0"></canvas>
       <div id="overlay">
         <p id="status">Starting emulator…</p>
         <p id="hint" class="hint"></p>
@@ -64,18 +65,25 @@
 
     <p id="where"></p>
 
+    <dialog id="bind-dialog">
+      <form method="dialog">
+        <h2>Key bindings</h2>
+        <p class="hint">Click a key, then press the new one. Esc cancels.</p>
+        <div id="bind-list"></div>
+        <div class="bind-actions">
+          <button type="button" id="bind-reset" class="btn">Reset to defaults</button>
+          <button class="btn" value="close">Done</button>
+        </div>
+      </form>
+    </dialog>
+
     <details id="help">
       <summary>Controls</summary>
       <table>
-        <tr><th>GBA</th><th>Keyboard</th></tr>
-        <tr><td>D-Pad</td><td>Arrow keys</td></tr>
-        <tr><td>A / B</td><td>X / Z</td></tr>
-        <tr><td>L / R</td><td>A / S</td></tr>
-        <tr><td>Start / Select</td><td>Enter / Backspace</td></tr>
-        <tr><td>Save / Load state</td><td>F1 / F4</td></tr>
-        <tr><td>Reload ROM</td><td>F2</td></tr>
-        <tr><td>Fast forward</td><td>Hold Space</td></tr>
+        <thead><tr><th>Action</th><th>Key</th></tr></thead>
+        <tbody id="help-keys"></tbody>
       </table>
+      <p>Change any of these with the <b>Keys</b> button. Your choices are remembered in this browser.</p>
       <p><b>Open Folder</b> (Chrome or Edge on a computer): pick the folder that holds your ROM. In-game saves are
         written there as <code>&lt;rom name&gt;.sav</code> and save states as <code>&lt;rom name&gt;.ss0</code>, right next to the ROM.
         Nothing is stored in the browser. <b>Reload ROM</b> reads the ROM file again from disk and restarts it with the current save.</p>

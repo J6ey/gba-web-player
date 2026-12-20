@@ -325,8 +325,9 @@ async function init() {
     return;
   }
 
-  const binds = { X: 'A', Z: 'B', A: 'L', S: 'R', Return: 'Start', Backspace: 'Select', Up: 'Up', Down: 'Down', Left: 'Left', Right: 'Right' };
-  for (const [key, btn] of Object.entries(binds)) emu.bindKey(key, btn);
+  // Keyboard is handled by the page (see Key bindings below), not by the emulator's own key map.
+  emu.toggleInput(false);
+
   emu.addCoreCallbacks({
     saveDataUpdatedCallback: onSaveData,
     coreCrashedCallback: () => setStatus('The emulator core crashed. Reload the page.'),
@@ -391,16 +392,110 @@ $('btn-full').addEventListener('click', () => {
   document.fullscreenElement ? document.exitFullscreen() : el.requestFullscreen?.();
 });
 
+// ---------- key bindings (remappable, kept in localStorage)
+const ACTIONS = [
+  ['Up', 'Up', 'ArrowUp'], ['Down', 'Down', 'ArrowDown'], ['Left', 'Left', 'ArrowLeft'], ['Right', 'Right', 'ArrowRight'],
+  ['A', 'A', 'KeyX'], ['B', 'B', 'KeyZ'], ['L', 'L', 'KeyA'], ['R', 'R', 'KeyS'],
+  ['Start', 'Start', 'Enter'], ['Select', 'Select', 'Backspace'],
+  ['saveState', 'Save state', 'F1'], ['loadState', 'Load state', 'F4'], ['reload', 'Reload ROM', 'F2'],
+  ['fastForward', 'Fast forward (hold)', 'Space'],
+];
+const GBA_BUTTONS = new Set(['Up', 'Down', 'Left', 'Right', 'A', 'B', 'L', 'R', 'Start', 'Select']);
+const DEFAULT_KEYS = Object.fromEntries(ACTIONS.map(([id, , code]) => [id, code]));
+let keys = { ...DEFAULT_KEYS };
+try { Object.assign(keys, JSON.parse(localStorage.getItem('keyBindings') || '{}')); } catch { /* ignore bad data */ }
+let codeToAction = new Map();
+function rebuildKeyMap() {
+  codeToAction = new Map(Object.entries(keys).filter(([, c]) => c).map(([id, c]) => [c, id]));
+  renderBindings();
+}
+function keyLabel(code) {
+  if (!code) return '—';
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  if (code.startsWith('Arrow')) return { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' }[code];
+  if (code.startsWith('Numpad')) return 'Num ' + code.slice(6);
+  return code.replace(/(Left|Right)$/, ' ($1)');
+}
+
+const held = new Set();
+function releaseAll() {
+  for (const id of held) if (GBA_BUTTONS.has(id)) emu?.buttonUnpress(id);
+  if (held.has('fastForward') && emu) emu.setFastForwardMultiplier(ff);
+  held.clear();
+}
+const typing = (t) => t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
+
 window.addEventListener('keydown', (e) => {
-  if (!running) return;
-  if (e.key === 'F1') { e.preventDefault(); saveState(); }
-  if (e.key === 'F4') { e.preventDefault(); loadState(); }
-  if (e.key === 'F2') { e.preventDefault(); reloadRom().catch(console.error); }
-  if (e.code === 'Space' && !e.repeat) { e.preventDefault(); emu.setFastForwardMultiplier(4); }
+  if (capturing) return;
+  const id = codeToAction.get(e.code);
+  if (!id || !running || typing(e.target) || bindDialog.open) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  held.add(id);
+  if (GBA_BUTTONS.has(id)) emu.buttonPress(id);
+  else if (id === 'saveState') saveState();
+  else if (id === 'loadState') loadState();
+  else if (id === 'reload') reloadRom().catch(console.error);
+  else if (id === 'fastForward') emu.setFastForwardMultiplier(4);
 });
 window.addEventListener('keyup', (e) => {
-  if (running && e.code === 'Space') emu.setFastForwardMultiplier(ff);
+  const id = codeToAction.get(e.code);
+  if (!id || !held.has(id)) return;
+  held.delete(id);
+  if (GBA_BUTTONS.has(id)) emu.buttonUnpress(id);
+  else if (id === 'fastForward') emu.setFastForwardMultiplier(ff);
 });
+window.addEventListener('blur', releaseAll);
+
+// Key bindings dialog
+const bindDialog = $('bind-dialog');
+const bindList = $('bind-list');
+let capturing = null; // action id waiting for a key
+function renderBindings() {
+  bindList.innerHTML = '';
+  for (const [id, label] of ACTIONS) {
+    const row = document.createElement('div');
+    row.className = 'bind-row';
+    const name = document.createElement('span');
+    name.textContent = label;
+    const btn = document.createElement('button');
+    btn.className = 'btn bind-key' + (capturing === id ? ' capturing' : '');
+    btn.textContent = capturing === id ? 'Press a key…' : keyLabel(keys[id]);
+    btn.title = 'Click, then press the new key (Esc cancels)';
+    btn.addEventListener('click', () => { capturing = id; renderBindings(); });
+    row.append(name, btn);
+    bindList.append(row);
+  }
+  $('help-keys').innerHTML = ACTIONS.map(([id, label]) => `<tr><td>${label}</td><td>${keyLabel(keys[id])}</td></tr>`).join('');
+}
+window.addEventListener('keydown', (e) => {
+  if (!capturing) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.code !== 'Escape') {
+    // A key can only do one thing: take it away from any other action.
+    for (const [id, c] of Object.entries(keys)) if (c === e.code && id !== capturing) keys[id] = '';
+    keys[capturing] = e.code;
+    localStorage.setItem('keyBindings', JSON.stringify(keys));
+  }
+  capturing = null;
+  rebuildKeyMap();
+}, true);
+$('btn-keys').addEventListener('click', () => { releaseAll(); capturing = null; renderBindings(); bindDialog.showModal(); });
+$('bind-reset').addEventListener('click', () => {
+  keys = { ...DEFAULT_KEYS };
+  localStorage.removeItem('keyBindings');
+  capturing = null;
+  rebuildKeyMap();
+});
+bindDialog.addEventListener('close', () => { capturing = null; canvas.focus(); });
+bindDialog.addEventListener('cancel', (e) => { if (capturing) e.preventDefault(); }); // Esc while capturing only cancels the capture
+rebuildKeyMap();
+
+// Give keyboard focus back to the game after using a toolbar control, so Enter/Space don't re-press it.
+$('toolbar').addEventListener('click', (e) => { if (e.target.closest('button') && !bindDialog.open) canvas.focus(); });
+
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') flushSave();
 });

@@ -22,6 +22,9 @@ Play Game Boy Advance games in the browser, powered by [mGBA](https://mgba.io) c
 - On-screen touch controls on phones and tablets
 
 ## Controls
+Defaults are below. Click **Keys** to change any of them (GBA buttons and the save/load state, reload and
+fast-forward hotkeys); your choices are remembered in this browser.
+
 | GBA | Keyboard |
 |---|---|
 | D-Pad | Arrow keys |
