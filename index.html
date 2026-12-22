@@ -46,15 +46,13 @@
         <button data-btn="R">R</button>
       </div>
       <div class="pad">
-        <div class="dpad">
-          <button data-btn="Up" class="up">▲</button>
-          <button data-btn="Left" class="left">◀</button>
-          <button data-btn="Right" class="right">▶</button>
-          <button data-btn="Down" class="down">▼</button>
+        <div class="stick" id="stick" title="Slide your thumb to move">
+          <div class="stick-ring"></div>
+          <div class="stick-knob" id="stick-knob"></div>
         </div>
-        <div class="ab">
-          <button data-btn="B" class="b">B</button>
-          <button data-btn="A" class="a">A</button>
+        <div class="ab" id="ab-zone" title="Slide between A and B; the middle presses both">
+          <div class="b" data-btn="B">B</div>
+          <div class="a" data-btn="A">A</div>
         </div>
       </div>
       <div class="startsel">

@@ -58,6 +58,8 @@ function setControls() {
   for (const b of [btnPause, btnSave, btnLoad, btnFF, btnReload, btnExport, btnImport]) b.disabled = !running;
 }
 function showWhere() {
+  // Export/Import are needed whenever saves aren't going to a folder (single-file mode, or no folder support).
+  btnExport.hidden = btnImport.hidden = !!dir && canUseFolders;
   where.textContent = dir
     ? `Folder “${dir.name}”: saves are written next to ${romName}`
     : romName
@@ -504,7 +506,7 @@ window.addEventListener('beforeunload', (e) => {
   if (!dir && romName && memSaves.has(romName)) { e.preventDefault(); e.returnValue = ''; }
 });
 
-// Touch controls
+// Touch controls: plain buttons for L/R/Start/Select
 for (const b of document.querySelectorAll('#touch button')) {
   const name = b.dataset.btn;
   const down = (e) => { e.preventDefault(); b.classList.add('on'); emu?.buttonPress(name); };
@@ -514,6 +516,83 @@ for (const b of document.querySelectorAll('#touch button')) {
   b.addEventListener('pointercancel', up);
   b.addEventListener('pointerleave', up);
 }
+
+// A touch zone that follows each finger while it slides, and keeps the emulator's pressed buttons
+// in step with what the fingers are over. pick(x, y, rect) returns the set of buttons for one finger.
+function slideZone(el, pick, { onMove = () => {}, onEnd = () => {}, onChange = () => {} } = {}) {
+  const fingers = new Map(); // pointerId -> Set of buttons
+  let pressed = new Set();
+  const sync = () => {
+    const now = new Set([...fingers.values()].flatMap((f) => [...f]));
+    for (const b of pressed) if (!now.has(b)) emu?.buttonUnpress(b);
+    let added = false;
+    for (const b of now) if (!pressed.has(b)) { emu?.buttonPress(b); added = true; }
+    if (added && navigator.vibrate) navigator.vibrate(8);
+    pressed = now;
+    onChange(now);
+  };
+  const move = (e) => {
+    if (!fingers.has(e.pointerId)) return;
+    e.preventDefault();
+    const r = el.getBoundingClientRect();
+    fingers.set(e.pointerId, pick(e.clientX - r.left, e.clientY - r.top, r));
+    onMove(e, r);
+    sync();
+  };
+  const end = (e) => {
+    if (!fingers.delete(e.pointerId)) return;
+    e.preventDefault();
+    if (!fingers.size) onEnd();
+    sync();
+  };
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId); // keep receiving moves even when the finger leaves the zone
+    fingers.set(e.pointerId, new Set());
+    move(e);
+  });
+  el.addEventListener('pointermove', move);
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('lostpointercapture', end);
+}
+
+// Thumb stick: 8 directions, with a small dead zone in the middle.
+const stick = $('stick');
+const knob = $('stick-knob');
+slideZone(stick, (x, y, r) => {
+  const dx = x - r.width / 2, dy = y - r.height / 2;
+  const len = Math.hypot(dx, dy);
+  const dirs = new Set();
+  if (len < r.width * 0.12) return dirs;
+  const nx = dx / len, ny = dy / len, t = 0.383; // sin 22.5°: splits the circle into 8 slices
+  if (nx > t) dirs.add('Right'); else if (nx < -t) dirs.add('Left');
+  if (ny > t) dirs.add('Down'); else if (ny < -t) dirs.add('Up');
+  return dirs;
+}, { onMove: (e, r) => {
+  stick.classList.add('active');
+  let dx = e.clientX - r.left - r.width / 2, dy = e.clientY - r.top - r.height / 2;
+  const max = r.width / 2 - knob.offsetWidth / 2, len = Math.hypot(dx, dy);
+  if (len > max) { dx *= max / len; dy *= max / len; }
+  knob.style.transform = `translate(${dx}px, ${dy}px)`;
+}, onEnd: () => {
+  stick.classList.remove('active');
+  knob.style.transform = '';
+} });
+
+// A/B: slide between them; the strip halfway between presses both.
+const abZone = $('ab-zone');
+const abEls = [...abZone.children];
+slideZone(abZone, (x, y) => {
+  const zr = abZone.getBoundingClientRect();
+  const [a, b] = ['A', 'B'].map((n) => {
+    const r = abZone.querySelector(`[data-btn="${n}"]`).getBoundingClientRect();
+    return Math.hypot(x - (r.left - zr.left + r.width / 2), y - (r.top - zr.top + r.height / 2));
+  });
+  const gap = Math.abs(a - b);
+  if (gap < 18 && Math.max(a, b) < 90) return new Set(['A', 'B']);
+  return new Set([a < b ? 'A' : 'B']);
+}, { onChange: (now) => { for (const el of abEls) el.classList.toggle('on', now.has(el.dataset.btn)); } });
 
 // Handy for debugging from the console: gbaPlayer.emu.FS etc.
 window.gbaPlayer = { get emu() { return emu; } };

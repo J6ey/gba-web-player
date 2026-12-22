@@ -19,7 +19,8 @@ Play Game Boy Advance games in the browser, powered by [mGBA](https://mgba.io) c
 - Full-speed emulation (mGBA core, threaded WASM)
 - In-game saves and save states written next to the ROM on your disk
 - Save and load state (F1 / F4), fast forward (hold Space or toggle ×2/×4), volume, fullscreen
-- On-screen touch controls on phones and tablets
+- On-screen touch controls on phones and tablets: a thumb stick (slide for all 8 directions) and A/B you can slide
+  between, with the middle pressing both
 
 ## Controls
 Defaults are below. Click **Keys** to change any of them (GBA buttons and the save/load state, reload and
